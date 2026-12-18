@@ -1,1 +1,10 @@
-{}
+{
+  "description": "Manage warehouse products, stock levels, and inventory movements in one place, helping distribution teams track supplies and spot low stock quickly.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
