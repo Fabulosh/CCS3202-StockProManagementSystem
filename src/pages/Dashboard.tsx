@@ -5,7 +5,7 @@ import Header from "../components/Header";
 import StatusBadge, { TypeBadge } from "../components/StatusBadge";
 import { Card, EmptyState, ErrorBlock, formatDateTime, LoadingBlock, td, th } from "../components/ui";
 import { useInventory } from "../context/InventoryContext";
-import { getStockStatus } from "../types/inventory";
+import { getShortage, getStockStatus, isLowStock } from "../types/inventory";
 
 function Stat({ label, value, icon, tone }: { label: string; value: number; icon: ReactNode; tone: string }) {
   return (
@@ -23,7 +23,7 @@ const quick = "inline-flex h-9 items-center gap-2 rounded-lg px-3.5 text-sm font
 
 export default function Dashboard() {
   const { products, transactions, loading, loadError, reload } = useInventory();
-  const low = products.filter((p) => p.quantity < p.minStockLevel).sort((a, b) => b.minStockLevel - b.quantity - (a.minStockLevel - a.quantity));
+  const low = products.filter(isLowStock).sort((a, b) => getShortage(b) - getShortage(a));
   const recent = [...transactions].sort((a, b) => +new Date(b.transactionDate) - +new Date(a.transactionDate) || b.transactionId - a.transactionId).slice(0, 7);
   const units = products.reduce((s, p) => s + p.quantity, 0);
 
@@ -46,14 +46,14 @@ export default function Dashboard() {
         <Card><ErrorBlock message={loadError} onRetry={reload} /></Card>
       ) : (
         <>
-          <div className="mb-6 grid grid-cols-4 gap-4">
+          <div className="mb-6 grid grid-cols-2 gap-4 xl:grid-cols-4">
             <Stat label="Total Products" value={products.length} icon={<Package className="size-5" />} tone="bg-blue-50 text-blue-600" />
             <Stat label="Total Stock Units" value={units} icon={<Boxes className="size-5" />} tone="bg-slate-100 text-slate-600" />
             <Stat label="Low-Stock Products" value={low.length} icon={<AlertTriangle className="size-5" />} tone="bg-amber-50 text-amber-600" />
             <Stat label="Total Stock Movements" value={transactions.length} icon={<ArrowLeftRight className="size-5" />} tone="bg-emerald-50 text-emerald-600" />
           </div>
-          <div className="grid grid-cols-5 gap-6">
-            <Card title="Recent Stock Movements" className="col-span-3 self-start" flush action={<Link to="/transactions" className="text-sm font-medium text-blue-600 hover:text-blue-700">View all</Link>}>
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-5">
+            <Card title="Recent Stock Movements" className="xl:col-span-3 self-start" flush action={<Link to="/transactions" className="text-sm font-medium text-blue-600 hover:text-blue-700">View all</Link>}>
               {recent.length === 0 ? (
                 <EmptyState icon={<ArrowLeftRight className="size-6" />} title="No stock movements" message="Recorded movements will appear here." />
               ) : (
@@ -79,7 +79,7 @@ export default function Dashboard() {
                 </table>
               )}
             </Card>
-            <Card title="Low-Stock Products" className="col-span-2 self-start" flush action={<Link to="/low-stock" className="text-sm font-medium text-blue-600 hover:text-blue-700">View all</Link>}>
+            <Card title="Low-Stock Products" className="xl:col-span-2 self-start" flush action={<Link to="/low-stock" className="text-sm font-medium text-blue-600 hover:text-blue-700">View all</Link>}>
               {low.length === 0 ? (
                 <EmptyState icon={<Package className="size-6" />} title="All stocked" message="No products are below minimum level." />
               ) : (

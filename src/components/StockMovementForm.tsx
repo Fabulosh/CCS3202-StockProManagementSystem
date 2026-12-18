@@ -1,15 +1,16 @@
 import { ArrowRight, PackageSearch, Search } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useInventory } from "../context/InventoryContext";
-import { getStockStatus } from "../types/inventory";
+import { getStockStatus, type Product } from "../types/inventory";
+import { MAX_INT, parseWholeNumber } from "../utils/validation";
 import Header from "./Header";
 import StatusBadge, { TypeBadge } from "./StatusBadge";
 import { Button, Card, EmptyState, ErrorBlock, Field, formatDateTime, inputCls, LoadingBlock, td, th } from "./ui";
 
 export default function StockMovementForm({ type }: { type: "IN" | "OUT" }) {
   const isIn = type === "IN";
-  const { products, transactions, loading, loadError, reload, stockIn, stockOut, notify } = useInventory();
+  const { products, transactions, loading, loadError, reload, refreshFailed, stockIn, stockOut, notify } = useInventory();
   const [params] = useSearchParams();
   const [selected, setSelected] = useState<string | null>(params.get("product"));
   const [query, setQuery] = useState("");
@@ -18,6 +19,9 @@ export default function StockMovementForm({ type }: { type: "IN" | "OUT" }) {
   const [touched, setTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [active, setActive] = useState(0);
+  const busy = useRef(false); // synchronous guard against double submission
+  const listId = useId();
 
   useEffect(() => {
     setSelected(params.get("product"));
@@ -36,17 +40,20 @@ export default function StockMovementForm({ type }: { type: "IN" | "OUT" }) {
 
   const trimmed = qty.trim();
   let error = "";
+  let n = 0;
   if (product) {
-    if (!trimmed) error = "Enter a quantity.";
-    else if (!/^-?\d+(\.\d+)?$/.test(trimmed)) error = "Quantity must be a number.";
-    else if (!/^\d+$/.test(trimmed)) error = /^-/.test(trimmed) ? "Quantity must be greater than zero." : "Quantity must be a whole number.";
-    else if (Number(trimmed) <= 0) error = "Quantity must be greater than zero.";
-    else if (!isIn && Number(trimmed) > product.quantity)
-      error = `Insufficient stock. Only ${product.quantity.toLocaleString()} units available, cannot remove ${Number(trimmed).toLocaleString()}.`;
+    const r = parseWholeNumber(qty, "Quantity", true);
+    if (r.error) error = r.error;
+    else {
+      n = r.value!;
+      if (!isIn && n > product.quantity)
+        error = `Insufficient stock. Only ${product.quantity.toLocaleString()} units available, cannot remove ${n.toLocaleString()}.`;
+      else if (isIn && product.quantity + n > MAX_INT)
+        error = `Resulting stock would exceed the maximum supported quantity (${MAX_INT.toLocaleString()}).`;
+    }
   }
   const valid = !!product && !error;
-  const n = valid ? Number(trimmed) : 0;
-  const result = product ? product.quantity + (isIn ? n : -n) : 0;
+  const result = product && valid ? product.quantity + (isIn ? n : -n) : 0;
 
   const reset = () => {
     setSelected(null);
@@ -58,12 +65,14 @@ export default function StockMovementForm({ type }: { type: "IN" | "OUT" }) {
 
   const submit = async () => {
     setTouched(true);
-    if (!valid || !product) return;
+    if (!valid || !product || busy.current || refreshFailed) return;
+    busy.current = true;
     setSubmitting(true);
     setServerError(null);
     try {
-      await (isIn ? stockIn : stockOut)(product.productCode, n);
+      const res = await (isIn ? stockIn : stockOut)(product.productCode, n);
       notify("success", `${isIn ? "Stock In" : "Stock Out"} recorded: ${n.toLocaleString()} units of ${product.productName}.`);
+      if (!res.refreshed) notify("error", "The movement was saved, but refreshing data failed. Use Refresh data before continuing.");
       setQty("");
       setTouched(false);
     } catch (e) {
@@ -71,7 +80,33 @@ export default function StockMovementForm({ type }: { type: "IN" | "OUT" }) {
       setServerError(msg);
       notify("error", msg);
     } finally {
+      busy.current = false;
       setSubmitting(false);
+    }
+  };
+
+  const choose = (p: Product) => {
+    setSelected(p.productCode);
+    setOpen(false);
+    setQuery("");
+    setQty("");
+    setTouched(false);
+    setServerError(null);
+  };
+  const onComboKey = (e: React.KeyboardEvent) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setOpen(true);
+      setActive((a) => Math.min(a + 1, matches.length - 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActive((a) => Math.max(a - 1, 0));
+    } else if (e.key === "Enter" && open && matches[active]) {
+      e.preventDefault();
+      choose(matches[active]);
+    } else if (e.key === "Escape" && open) {
+      e.stopPropagation();
+      setOpen(false);
     }
   };
 
@@ -88,36 +123,44 @@ export default function StockMovementForm({ type }: { type: "IN" | "OUT" }) {
       ) : loadError ? (
         <Card><ErrorBlock message={loadError} onRetry={reload} /></Card>
       ) : (
-        <div className="grid grid-cols-5 gap-6">
-          <Card title={isIn ? "Record Incoming Stock" : "Record Outgoing Stock"} className="col-span-2 self-start">
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-5">
+          <Card title={isIn ? "Record Incoming Stock" : "Record Outgoing Stock"} className="xl:col-span-2 self-start">
             <div className="space-y-5">
               <div className="relative">
                 <Field label="Product">
                   <div className="relative">
                     <Search className="absolute left-3 top-2.5 size-4 text-slate-400" />
                     <input
+                      role="combobox"
+                      aria-expanded={open}
+                      aria-controls={listId}
+                      aria-autocomplete="list"
+                      aria-activedescendant={open && matches[active] ? `${listId}-${matches[active].productCode}` : undefined}
                       className={`${inputCls} pl-9`}
                       placeholder="Search by product code or name"
                       value={open || !product ? query : `${product.productCode} - ${product.productName}`}
-                      onFocus={() => { setOpen(true); setQuery(""); }}
-                      onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
-                      onBlur={() => setTimeout(() => setOpen(false), 150)}
+                      onFocus={() => { setOpen(true); setQuery(""); setActive(0); }}
+                      onChange={(e) => { setQuery(e.target.value); setOpen(true); setActive(0); }}
+                      onKeyDown={onComboKey}
+                      onBlur={() => setOpen(false)}
                     />
                   </div>
                 </Field>
                 {open && (
-                  <ul className="absolute z-10 mt-1 max-h-64 w-full overflow-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
-                    {matches.length === 0 && <li className="px-3 py-2 text-sm text-slate-500">No matching products</li>}
-                    {matches.map((p) => (
-                      <li key={p.productCode}>
-                        <button
-                          type="button"
-                          onMouseDown={(e) => { e.preventDefault(); setSelected(p.productCode); setOpen(false); setQuery(""); setQty(""); setTouched(false); setServerError(null); }}
-                          className="flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-slate-50"
-                        >
-                          <span><span className="font-mono font-medium">{p.productCode}</span> <span className="text-slate-600">{p.productName}</span></span>
-                          <span className="text-xs text-slate-400">{p.quantity} in stock</span>
-                        </button>
+                  <ul id={listId} role="listbox" aria-label="Matching products" className="absolute z-10 mt-1 max-h-64 w-full overflow-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
+                    {matches.length === 0 && <li role="option" aria-selected="false" aria-disabled="true" className="px-3 py-2 text-sm text-slate-500">No matching products</li>}
+                    {matches.map((p, i) => (
+                      <li
+                        key={p.productCode}
+                        id={`${listId}-${p.productCode}`}
+                        role="option"
+                        aria-selected={p.productCode === selected}
+                        onMouseDown={(e) => { e.preventDefault(); choose(p); }}
+                        onMouseEnter={() => setActive(i)}
+                        className={`flex cursor-pointer items-center justify-between px-3 py-2 text-left text-sm ${i === active ? "bg-blue-50" : "hover:bg-slate-50"}`}
+                      >
+                        <span><span className="font-mono font-medium">{p.productCode}</span> <span className="text-slate-600">{p.productName}</span></span>
+                        <span className="text-xs text-slate-400">{p.quantity.toLocaleString()} in stock</span>
                       </li>
                     ))}
                   </ul>
@@ -149,6 +192,7 @@ export default function StockMovementForm({ type }: { type: "IN" | "OUT" }) {
                   <Field label={isIn ? "Incoming Quantity" : "Outgoing Quantity"} error={touched || trimmed ? error : undefined}>
                     <input
                       inputMode="numeric"
+                      maxLength={12}
                       className={inputCls}
                       placeholder="Enter quantity"
                       value={qty}
@@ -172,10 +216,10 @@ export default function StockMovementForm({ type }: { type: "IN" | "OUT" }) {
                 </div>
               )}
 
-              {serverError && <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{serverError}</div>}
+              {serverError && <div role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{serverError}</div>}
 
               <div className="flex gap-2">
-                <Button variant={isIn ? "success" : "danger"} className="flex-1" disabled={!product || (!valid && !!trimmed)} loading={submitting} onClick={submit}>
+                <Button variant={isIn ? "success" : "danger"} className="flex-1" disabled={!product || (!valid && !!trimmed) || refreshFailed} loading={submitting} onClick={submit}>
                   {isIn ? "Confirm Stock In" : "Confirm Stock Out"}
                 </Button>
                 <Button variant="secondary" onClick={reset}>Reset</Button>
@@ -183,7 +227,7 @@ export default function StockMovementForm({ type }: { type: "IN" | "OUT" }) {
             </div>
           </Card>
 
-          <Card title={isIn ? "Recent Incoming Transactions" : "Recent Outgoing Transactions"} className="col-span-3 self-start" flush>
+          <Card title={isIn ? "Recent Incoming Transactions" : "Recent Outgoing Transactions"} className="xl:col-span-3 self-start" flush>
             {recent.length === 0 ? (
               <EmptyState icon={<PackageSearch className="size-6" />} title="No transactions yet" message="Confirmed movements will appear here." />
             ) : (

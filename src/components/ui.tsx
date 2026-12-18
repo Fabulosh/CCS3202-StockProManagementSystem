@@ -1,5 +1,5 @@
 import { AlertCircle, CheckCircle2, Loader2, X } from "lucide-react";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { useEffect, useId, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { useInventory } from "../context/InventoryContext";
 
 type Variant = "primary" | "secondary" | "success" | "danger" | "ghost";
@@ -40,7 +40,7 @@ export function Field({ label, error, hint, children }: { label: string; error?:
       <span className="mb-1.5 block text-sm font-medium text-slate-700">{label}</span>
       {children}
       {error ? (
-        <span className="mt-1.5 flex items-center gap-1 text-xs text-red-600">
+        <span role="alert" className="mt-1.5 flex items-center gap-1 text-xs text-red-600">
           <AlertCircle className="size-3.5" />
           {error}
         </span>
@@ -60,24 +60,76 @@ export function Card({ title, action, children, className = "", flush }: { title
           {action}
         </div>
       )}
-      <div className={flush ? "" : "p-5"}>{children}</div>
+      <div className={flush ? "overflow-x-auto" : "p-5"}>{children}</div>
     </section>
   );
 }
 
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 export function Modal({ title, onClose, children, footer, width = "max-w-lg" }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; width?: string }) {
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const dialog = dialogRef.current!;
+    // Move focus into the dialog (first field, else first control) unless a child already took it.
+    if (!dialog.contains(document.activeElement)) {
+      const first = dialog.querySelector<HTMLElement>("input:not([disabled]), textarea, select") ?? dialog.querySelector<HTMLElement>(FOCUSABLE);
+      first?.focus();
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        closeRef.current();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const items = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE));
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      previous?.focus?.(); // return focus to the control that opened the dialog
+    };
+  }, []);
+
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()} onKeyDown={(e) => e.key === "Escape" && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label={title} className={`w-full ${width} rounded-xl bg-white shadow-xl`}>
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} className={`max-h-full w-full ${width} overflow-y-auto rounded-xl bg-white shadow-xl`}>
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-          <h2 className="text-base font-semibold text-slate-900">{title}</h2>
-          <button onClick={onClose} aria-label="Close" className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600">
+          <h2 id={titleId} className="text-base font-semibold text-slate-900">{title}</h2>
+          <button onClick={onClose} aria-label="Close dialog" className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600">
             <X className="size-5" />
           </button>
         </div>
         <div className="px-5 py-5">{children}</div>
         {footer && <div className="flex justify-end gap-2 rounded-b-xl border-t border-slate-200 bg-slate-50 px-5 py-3">{footer}</div>}
       </div>
+    </div>
+  );
+}
+
+export function StaleDataBanner() {
+  const { refreshFailed, reload, loading } = useInventory();
+  if (!refreshFailed) return null;
+  return (
+    <div role="alert" className="mb-5 flex items-center justify-between gap-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+      <span>Your last change was saved, but the latest data could not be loaded. Figures on screen may be out of date. Do not repeat the operation.</span>
+      <Button variant="secondary" loading={loading} onClick={() => void reload()}>Refresh data</Button>
     </div>
   );
 }

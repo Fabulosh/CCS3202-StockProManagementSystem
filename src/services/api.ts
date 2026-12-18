@@ -10,12 +10,20 @@
  * surfaced as errors (no silent fallback to mock).
  */
 import type { Product, StockMovementRequest, StockTransaction } from "../types/inventory";
+import { isLowStock } from "../types/inventory";
+import { isJavaInt, MAX_INT } from "../utils/validation";
 import { mockProducts, mockTransactions } from "../data/mockData";
 
 export const API_MODE: "mock" | "real" = import.meta.env.VITE_API_MODE === "real" ? "real" : "mock";
 export const API_BASE_URL: string = (import.meta.env.VITE_API_BASE_URL as string) || "http://localhost:8080";
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  status?: number;
+  constructor(message: string, status?: number) {
+    super(message);
+    this.status = status;
+  }
+}
 
 /* ------------------------------------------------------------------ */
 /* Real API implementation (Spring Boot REST)                          */
@@ -38,7 +46,7 @@ async function http<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       /* ignore */
     }
-    throw new ApiError(msg);
+    throw new ApiError(msg, res.status);
   }
   return res.status === 204 ? (undefined as T) : ((await res.json()) as T);
 }
@@ -78,15 +86,13 @@ function load<T>(key: string, fallback: T[]): T[] {
 const save = (key: string, v: unknown) => localStorage.setItem(key, JSON.stringify(v));
 const delay = <T,>(v: T) => new Promise<T>((r) => setTimeout(() => r(v), 250));
 
-function isCount(n: unknown): n is number {
-  return typeof n === "number" && Number.isInteger(n) && n >= 0;
-}
+const isCount = isJavaInt;
 
 function validateProduct(p: Product) {
   if (!p.productCode?.trim() || !p.productName?.trim() || !p.description?.trim())
     throw new ApiError("Product code, name and description are required.");
   if (!isCount(p.quantity) || !isCount(p.minStockLevel))
-    throw new ApiError("Quantity and minimum stock level must be non-negative whole numbers.");
+    throw new ApiError("Quantity and minimum stock level must be whole numbers between 0 and 2,147,483,647.");
 }
 
 function mockMove(type: "IN" | "OUT", r: StockMovementRequest): StockTransaction {
@@ -94,7 +100,10 @@ function mockMove(type: "IN" | "OUT", r: StockMovementRequest): StockTransaction
   const txs = load<StockTransaction>(LS_T, mockTransactions);
   const p = products.find((x) => x.productCode === r.productCode);
   if (!p) throw new ApiError(`Product ${r.productCode} not found.`);
-  if (!Number.isInteger(r.quantity) || r.quantity <= 0) throw new ApiError("Quantity must be a positive whole number.");
+  if (!Number.isSafeInteger(r.quantity) || r.quantity <= 0 || r.quantity > MAX_INT)
+    throw new ApiError("Quantity must be a positive whole number not exceeding 2,147,483,647.");
+  if (type === "IN" && p.quantity + r.quantity > MAX_INT)
+    throw new ApiError("Resulting stock would exceed the maximum supported quantity (2,147,483,647).");
   if (type === "OUT" && r.quantity > p.quantity)
     throw new ApiError(`Insufficient stock. Only ${p.quantity} units available.`);
   p.quantity += type === "IN" ? r.quantity : -r.quantity;
@@ -116,7 +125,7 @@ const mockApi: typeof realApi = {
   getProducts: async () => delay(load<Product>(LS_P, mockProducts)),
   getProduct: async (code) => {
     const p = load<Product>(LS_P, mockProducts).find((x) => x.productCode === code);
-    if (!p) throw new ApiError(`Product ${code} not found.`);
+    if (!p) throw new ApiError(`Product ${code} not found.`, 404);
     return delay(p);
   },
   searchProducts: async (q) =>
@@ -148,23 +157,19 @@ const mockApi: typeof realApi = {
     const cur = products.find((x) => x.productCode === code);
     if (!cur) throw new ApiError(`Product ${code} not found.`);
     if (!p.productName?.trim() || !p.description?.trim()) throw new ApiError("Name and description are required.");
-    if (!isCount(p.minStockLevel)) throw new ApiError("Minimum stock level must be a non-negative whole number.");
+    if (!isCount(p.minStockLevel)) throw new ApiError("Minimum stock level must be a whole number between 0 and 2,147,483,647.");
     // quantity can only change through stock movements
     cur.productName = p.productName.trim();
     cur.description = p.description.trim();
     cur.minStockLevel = p.minStockLevel;
     save(LS_P, products);
-    const txs = load<StockTransaction>(LS_T, mockTransactions);
-    txs.forEach((t) => {
-      if (t.productCode === code) t.productName = cur.productName;
-    });
-    save(LS_T, txs);
+    // Historical transactions are immutable: they keep the product name recorded at the time.
     return delay({ ...cur });
   },
   stockIn: async (r) => delay(mockMove("IN", r)),
   stockOut: async (r) => delay(mockMove("OUT", r)),
   getLowStock: async () =>
-    delay(load<Product>(LS_P, mockProducts).filter((p) => p.quantity < p.minStockLevel)),
+    delay(load<Product>(LS_P, mockProducts).filter(isLowStock)),
   getTransactions: async () => delay([...load<StockTransaction>(LS_T, mockTransactions)]),
 };
 

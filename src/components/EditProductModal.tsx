@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useInventory } from "../context/InventoryContext";
 import type { Product } from "../types/inventory";
+import { parseWholeNumber } from "../utils/validation";
 import { Button, Field, inputCls, Modal } from "./ui";
 
 export default function EditProductModal({ product, onClose }: { product: Product; onClose: () => void }) {
@@ -8,6 +9,7 @@ export default function EditProductModal({ product, onClose }: { product: Produc
   const [f, setF] = useState({ productName: product.productName, description: product.description, minStockLevel: String(product.minStockLevel) });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const busy = useRef(false);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((s) => ({ ...s, [k]: e.target.value }));
 
   const submit = async (e: FormEvent) => {
@@ -15,9 +17,11 @@ export default function EditProductModal({ product, onClose }: { product: Produc
     const er: Record<string, string> = {};
     if (!f.productName.trim()) er.productName = "Product name is required.";
     if (!f.description.trim()) er.description = "Description is required.";
-    if (!/^\d+$/.test(f.minStockLevel.trim())) er.minStockLevel = "Enter a non-negative whole number.";
+    const min = parseWholeNumber(f.minStockLevel, "Minimum stock level");
+    if (min.error) er.minStockLevel = min.error;
     setErrors(er);
-    if (Object.keys(er).length) return;
+    if (Object.keys(er).length || busy.current) return;
+    busy.current = true;
     setSaving(true);
     try {
       await updateProduct(product.productCode, {
@@ -25,13 +29,14 @@ export default function EditProductModal({ product, onClose }: { product: Produc
         productName: f.productName.trim(),
         description: f.description.trim(),
         quantity: product.quantity,
-        minStockLevel: Number(f.minStockLevel),
+        minStockLevel: min.value!,
       });
       notify("success", `Product ${product.productCode} updated.`);
       onClose();
     } catch (err) {
       setErrors({ form: err instanceof Error ? err.message : "Failed to update product." });
     } finally {
+      busy.current = false;
       setSaving(false);
     }
   };
@@ -48,7 +53,7 @@ export default function EditProductModal({ product, onClose }: { product: Produc
       }
     >
       <form id="edit-product-form" onSubmit={submit} noValidate className="space-y-4">
-        {errors.form && <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{errors.form}</div>}
+        {errors.form && <div role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{errors.form}</div>}
         <Field label="Product Code" hint="Product code cannot be changed.">
           <input className={inputCls} value={product.productCode} disabled readOnly />
         </Field>

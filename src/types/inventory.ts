@@ -27,3 +27,13 @@ export function getStockStatus(p: Pick<Product, "quantity" | "minStockLevel">): 
   if (p.quantity < p.minStockLevel) return "Low Stock";
   return "In Stock";
 }
+
+/** A product needs attention when it is out of stock or below its minimum level. */
+export function isLowStock(p: Pick<Product, "quantity" | "minStockLevel">): boolean {
+  return p.quantity === 0 || p.quantity < p.minStockLevel;
+}
+
+/** Units missing to reach the minimum level; never negative. */
+export function getShortage(p: Pick<Product, "quantity" | "minStockLevel">): number {
+  return Math.max(0, p.minStockLevel - p.quantity);
+}
